@@ -123,6 +123,9 @@ public:
       Probe &probe,
       const BpfBytecode &bytecode);
   int run_iter();
+  std::string get_pystack(uint64_t nr_stack_frames,
+                          const OpaqueValue &raw_data);
+  void init_pystack();
   std::string get_stack(uint64_t nr_stack_frames,
                         const OpaqueValue &raw_stack,
                         int32_t pid,
@@ -178,6 +181,18 @@ public:
                                      ProbeMatcher &probe_matcher);
 
   std::string cmd_;
+  std::string pystack_bpf_object_path;  // path to pystack .bpf.o
+
+  // Python stack symbolizer (optional, set if pystacks library is available)
+  struct PyStackResolver {
+    virtual ~PyStackResolver() = default;
+    virtual void symbolize_function(uint32_t symbol_id, int32_t inst_idx,
+                                    char *buf, size_t buf_len) = 0;
+    virtual void symbolize_filename_line(uint32_t symbol_id, int32_t inst_idx,
+                                          char *buf, size_t buf_len,
+                                          size_t &line) = 0;
+  };
+  std::unique_ptr<PyStackResolver> pystack_resolver_;
 
   // Set by the async `exit` handler.
   bool finalize_ = false;

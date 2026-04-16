@@ -38,6 +38,9 @@
 #include "bpffeature.h"
 #include "bpftrace.h"
 #include "btf.h"
+#ifdef HAVE_PYSTACK_BPF_OBJ
+#include "pystack_bpf_obj.h"
+#endif
 #include "build_info.h"
 #include "config.h"
 #include "globalvars.h"
@@ -877,6 +880,26 @@ int main(int argc, char* argv[])
   ast::FunctionInfo func_info_state(*kernel_func_info, user_func_info);
 
   bpftrace.usdt_file_activation_ = args.usdt_file_activation;
+
+  // Set pystack BPF object path
+  {
+    const char *pystack_env = std::getenv("BPFTRACE_PYSTACK_OBJ");
+    if (pystack_env) {
+      bpftrace.pystack_bpf_object_path = pystack_env;
+    }
+#ifdef HAVE_PYSTACK_BPF_OBJ
+    else {
+      // Write embedded BPF object to a temp file
+      auto tmp = std::filesystem::temp_directory_path() /
+                 "bpftrace_pystack.bpf.o";
+      std::ofstream ofs(tmp, std::ios::binary);
+      ofs.write(reinterpret_cast<const char *>(pystack_bpf_obj),
+                sizeof(pystack_bpf_obj));
+      ofs.close();
+      bpftrace.pystack_bpf_object_path = tmp.string();
+    }
+#endif
+  }
   bpftrace.safe_mode_ = args.safe_mode;
   bpftrace.warning_level_ = args.warning_level;
   bpftrace.boottime_ = get_boottime();

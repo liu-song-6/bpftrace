@@ -1,5 +1,9 @@
 #include "bpfbytecode.h"
 #include "types_format.h"
+#ifdef HAVE_PYSTACKS
+#include "strobelight/bpf_lib/python/pystacks/pystacks.h"
+#include "strobelight/bpf_lib/include/stack_walker.h"
+#endif
 #include <arpa/inet.h>
 #include <bcc/bcc_elf.h>
 #include <bcc/bcc_syms.h>
@@ -497,6 +501,11 @@ int BPFtrace::run(output::Output &out,
       LOG(ERROR) << errs.takeError();
     }
     return -1;
+  }
+
+  // Initialize pystacks if needed (after BPF program is loaded)
+  if (resources.needs_pystack) {
+    init_pystack();
   }
 
   async_action::AsyncHandlers handlers(*this, c_definitions, out);
@@ -1012,6 +1021,93 @@ std::optional<std::string> BPFtrace::get_watchpoint_binary_path() const
   } else {
     return std::nullopt;
   }
+}
+
+void BPFtrace::init_pystack()
+{
+#ifdef HAVE_PYSTACKS
+  auto *obj = bytecode_.getBpfObject();
+  if (!obj) {
+    LOG(WARNING) << "pystack: BPF object not available";
+    return;
+  }
+
+  struct stack_walker_opts opts{};
+  pid_t target_pid = pid().value_or(-1);
+  if (target_pid > 0) {
+    opts.pidCount = 1;
+    opts.pids = &target_pid;
+  }
+
+  auto *psr = pystacks_init(obj, opts);
+  if (!psr) {
+    LOG(WARNING) << "pystack: failed to initialize pystacks";
+    return;
+  }
+
+  // Create a resolver that wraps pystacks
+  struct PystacksResolver : PyStackResolver {
+    struct stack_walker_run *psr_;
+    PystacksResolver(struct stack_walker_run *psr) : psr_(psr) {}
+    ~PystacksResolver() override { pystacks_free(psr_); }
+
+    void symbolize_function(uint32_t symbol_id, int32_t inst_idx,
+                            char *buf, size_t buf_len) override {
+      struct stack_walker_frame frame { symbol_id, inst_idx };
+      pystacks_symbolize_function(psr_, frame, buf, buf_len);
+    }
+    void symbolize_filename_line(uint32_t symbol_id, int32_t inst_idx,
+                                  char *buf, size_t buf_len,
+                                  size_t &line) override {
+      struct stack_walker_frame frame { symbol_id, inst_idx };
+      pystacks_symbolize_filename_line(psr_, frame, buf, buf_len, line);
+    }
+  };
+
+  pystack_resolver_ = std::make_unique<PystacksResolver>(psr);
+  LOG(V1) << "pystack: pystacks initialized successfully";
+#else
+  LOG(V1) << "pystack: compiled without HAVE_PYSTACKS, raw output only";
+#endif
+}
+
+std::string BPFtrace::get_pystack(uint64_t nr_stack_frames,
+                                  const OpaqueValue &raw_data)
+{
+  std::ostringstream stack;
+  stack << "\n";
+
+  if (nr_stack_frames == 0) {
+    stack << "        [no python frames]" << std::endl;
+    return stack.str();
+  }
+
+  // Frames start at offset 8 (after stack_len)
+  // Each frame is 8 bytes: symbol_id (u32) + inst_idx (i32)
+  constexpr size_t frame_offset = sizeof(uint64_t);
+  for (uint64_t i = 0; i < nr_stack_frames && i < 127; ++i) {
+    size_t off = frame_offset + i * 8;
+    auto symbol_id = raw_data.slice(off, 4).bitcast<uint32_t>(0);
+    auto inst_idx = raw_data.slice(off + 4, 4).bitcast<int32_t>(0);
+
+    if (pystack_resolver_) {
+      char func_buf[512] = {};
+      char file_buf[512] = {};
+      size_t line = 0;
+      pystack_resolver_->symbolize_function(symbol_id, inst_idx,
+                                            func_buf, sizeof(func_buf));
+      pystack_resolver_->symbolize_filename_line(symbol_id, inst_idx,
+                                                  file_buf, sizeof(file_buf),
+                                                  line);
+      stack << "        " << func_buf << " (" << file_buf << ":" << line
+            << ")" << std::endl;
+    } else {
+      stack << "        [py_symbol:" << symbol_id << " inst:" << inst_idx
+            << "]" << std::endl;
+    }
+  }
+
+  return stack.str();
 }
 
 std::string BPFtrace::get_stack(uint64_t nr_stack_frames,

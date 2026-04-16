@@ -67,6 +67,106 @@ else()
   target_link_libraries(bpftrace libbpftrace ${LIBBPF_LIBRARIES})
 endif(STATIC_LINKING)
 
+# Optional pystacks support (strobelight-libs)
+# Defaults to the strobelight-libs submodule if it exists
+set(PYSTACKS_DIR "" CACHE PATH "Path to strobelight-libs root (enables pystack)")
+if("${PYSTACKS_DIR}" STREQUAL "" AND EXISTS "${CMAKE_SOURCE_DIR}/strobelight-libs/strobelight/bpf_lib")
+  set(PYSTACKS_DIR "${CMAKE_SOURCE_DIR}/strobelight-libs")
+endif()
+if(PYSTACKS_DIR)
+  # The pystacks install directory (built by strobelight-libs Makefile)
+  set(PYSTACKS_OUTPUT "${PYSTACKS_DIR}/strobelight/bpf_lib/samples/pystacks/.output")
+  set(PYSTACKS_MAKEDIR "${PYSTACKS_DIR}/strobelight/bpf_lib/samples/pystacks")
+
+  # Build pystacks if not already built
+  add_custom_command(
+    OUTPUT ${PYSTACKS_OUTPUT}/libpystacks.a
+           ${PYSTACKS_OUTPUT}/libpython_discovery.a
+           ${PYSTACKS_OUTPUT}/libstrobelight_util.a
+           ${PYSTACKS_OUTPUT}/pystacks.bpf.o
+    COMMAND make -C ${PYSTACKS_MAKEDIR}
+    COMMENT "Building pystacks (strobelight-libs)"
+    VERBATIM)
+  add_custom_target(pystacks_libs
+    DEPENDS ${PYSTACKS_OUTPUT}/libpystacks.a)
+
+  # Userspace libraries for symbolization
+  add_dependencies(runtime pystacks_libs)
+  target_include_directories(runtime PRIVATE ${PYSTACKS_OUTPUT})
+  target_compile_definitions(runtime PRIVATE HAVE_PYSTACKS)
+  target_link_libraries(runtime
+    ${PYSTACKS_OUTPUT}/libpystacks.a
+    ${PYSTACKS_OUTPUT}/libpython_discovery.a
+    ${PYSTACKS_OUTPUT}/libstrobelight_util.a
+    re2 cap fmt)
+
+  # Build pystack BPF objects
+  include(BuildBPF)
+  set(PYSTACK_BUILD_DIR "${CMAKE_CURRENT_BINARY_DIR}/pystack")
+  file(MAKE_DIRECTORY ${PYSTACK_BUILD_DIR})
+
+  # Get system include paths for BPF compilation
+  execute_process(
+    COMMAND bash -c "${CLANG} -v -E - </dev/null 2>&1 | sed -n '/<...> search starts here:/,/End of search list./{ s| \\(/.*\\)|-idirafter;\\1|p }' | tr '\\n' ';'"
+    OUTPUT_VARIABLE BPF_SYS_INCLUDES
+    OUTPUT_STRIP_TRAILING_WHITESPACE)
+
+  set(BPF_CLANG_FLAGS -g -O2 -mcpu=v3 -target bpf -D__x86_64__
+    -I${PYSTACKS_OUTPUT} -I${PYSTACKS_DIR} ${BPF_SYS_INCLUDES})
+
+  # Step 1: Compile pystack wrapper
+  add_custom_command(
+    OUTPUT ${PYSTACK_BUILD_DIR}/pystack.bpf.c.o
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/pystack/pystack.bpf.c
+    COMMAND ${CLANG} ${BPF_CLANG_FLAGS}
+      -c ${CMAKE_CURRENT_SOURCE_DIR}/pystack/pystack.bpf.c
+      -o ${PYSTACK_BUILD_DIR}/pystack.bpf.c.o
+    VERBATIM)
+
+  # Step 2: Link wrapper with pystacks BPF object
+  add_custom_command(
+    OUTPUT ${PYSTACK_BUILD_DIR}/pystack_combined.bpf.o
+    DEPENDS ${PYSTACK_BUILD_DIR}/pystack.bpf.c.o ${PYSTACKS_OUTPUT}/pystacks.bpf.o
+    COMMAND ${BPFTOOL} gen object
+      ${PYSTACK_BUILD_DIR}/pystack_combined.bpf.o
+      ${PYSTACK_BUILD_DIR}/pystack.bpf.c.o
+      ${PYSTACKS_OUTPUT}/pystacks.bpf.o
+    VERBATIM)
+
+  # Step 3: Compile BTF stub
+  add_custom_command(
+    OUTPUT ${PYSTACK_BUILD_DIR}/pystack_stub.bpf.o
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/pystack/pystack_stub.bpf.c
+    COMMAND ${CLANG} ${BPF_CLANG_FLAGS}
+      -c ${CMAKE_CURRENT_SOURCE_DIR}/pystack/pystack_stub.bpf.c
+      -o ${PYSTACK_BUILD_DIR}/pystack_stub.bpf.o
+    VERBATIM)
+
+  # Step 4: Link stub + combined into final object
+  add_custom_command(
+    OUTPUT ${PYSTACK_BUILD_DIR}/pystack_final.bpf.o
+    DEPENDS ${PYSTACK_BUILD_DIR}/pystack_stub.bpf.o
+            ${PYSTACK_BUILD_DIR}/pystack_combined.bpf.o
+    COMMAND ${BPFTOOL} gen object
+      ${PYSTACK_BUILD_DIR}/pystack_final.bpf.o
+      ${PYSTACK_BUILD_DIR}/pystack_stub.bpf.o
+      ${PYSTACK_BUILD_DIR}/pystack_combined.bpf.o
+    VERBATIM)
+
+  # Step 5: Embed the final BPF object into the binary
+  include(Embed)
+  embed(
+    pystack_bpf_obj
+    ${PYSTACK_BUILD_DIR}/pystack_final.bpf.o
+    OUTPUT pystack_bpf_obj.h
+    VAR pystack_bpf_obj
+  )
+  add_dependencies(pystack_bpf_obj pystacks_libs)
+  add_dependencies(bpftrace pystack_bpf_obj)
+  target_include_directories(bpftrace PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+  target_compile_definitions(bpftrace PRIVATE HAVE_PYSTACK_BPF_OBJ)
+endif()
+
 # compile definitions
 
 # This is run on every build to ensure the version string is always up-to-date
