@@ -1,3 +1,6 @@
 [submodule "libbpf"]
 	path = libbpf
 	url = https://github.com/libbpf/libbpf.git
+[submodule "strobelight-libs"]
+	path = strobelight-libs
+	url = https://github.com/liu-song-6/strobelight-libs.git
