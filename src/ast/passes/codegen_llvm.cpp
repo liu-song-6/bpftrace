@@ -328,6 +328,7 @@ private:
 
   ScopedExpr kstack(const SizedType &stype, const Location &loc);
   ScopedExpr ustack(const SizedType &stype, const Location &loc);
+  ScopedExpr pystack(const Location &loc);
 
   int get_probe_id();
 
@@ -675,6 +676,101 @@ ScopedExpr CodegenLLVM::ustack(const SizedType &stype, const Location &loc)
   return ScopedExpr(stack);
 }
 
+ScopedExpr CodegenLLVM::pystack(const Location &loc)
+{
+  // pystack data layout (in per-CPU map, copied to output):
+  //   uint64_t stack_len;
+  //   struct { uint32_t symbol_id; int32_t inst_idx; } frames[127];
+  // Total: 8 + 127*8 = 1024 bytes
+  constexpr size_t result_size = 8 + 127 * 8;
+
+  // Signature: int bpftrace_pystack_walk_btf(ctx, output)
+  auto *ptr_ty = llvm::PointerType::getUnqual(module_->getContext());
+  auto *i32_ty = b_.getInt32Ty();
+  FunctionType *walk_func_type = FunctionType::get(
+      i32_ty, { ptr_ty, ptr_ty }, false);
+
+  auto *walk_func = llvm::Function::Create(
+      walk_func_type,
+      llvm::Function::WeakAnyLinkage,
+      "bpftrace_pystack_walk_btf",
+      module_.get());
+  walk_func->addFnAttr(Attribute::NoUnwind);
+  walk_func->setDSOLocal(true);
+
+  if (walk_func->empty()) {
+    auto *entry = BasicBlock::Create(module_->getContext(), "entry",
+                                     walk_func);
+    IRBuilder<> tmp_builder(entry);
+    tmp_builder.CreateRet(tmp_builder.getInt32(0));
+
+    // Attach debug info with matching BTF types for bpf_linker.
+    if (auto *cu = module_->getNamedMetadata("llvm.dbg.cu")) {
+      if (cu->getNumOperands() > 0) {
+        auto *di_cu = cast<DICompileUnit>(cu->getOperand(0));
+        auto *di_file = di_cu->getFile();
+        auto *di_int_ty = debug_.createBasicType("int", 32,
+                                                  dwarf::DW_ATE_signed);
+        auto *di_ctx_struct = debug_.createReplaceableCompositeType(
+            dwarf::DW_TAG_structure_type, "bpf_perf_event_data",
+            di_file, di_file, 0);
+        auto *di_ctx_ptr = debug_.createPointerType(di_ctx_struct, 64);
+        // Create pystack_result struct type for BTF compatibility
+        auto *di_u64 = debug_.createBasicType("__u64", 64,
+                                               dwarf::DW_ATE_unsigned);
+        auto *di_u32 = debug_.createBasicType("__u32", 32,
+                                               dwarf::DW_ATE_unsigned);
+        auto *di_s32 = debug_.createBasicType("int32_t", 32,
+                                               dwarf::DW_ATE_signed);
+        auto *di_frame = debug_.createStructType(
+            di_file, "stack_walker_frame", di_file, 0, 64, 32,
+            DINode::FlagZero, nullptr,
+            debug_.getOrCreateArray({
+                debug_.createMemberType(di_file, "symbol_id", di_file, 0,
+                                        32, 32, 0, DINode::FlagZero, di_u32),
+                debug_.createMemberType(di_file, "inst_idx", di_file, 0,
+                                        32, 32, 32, DINode::FlagZero, di_s32),
+            }));
+        auto *di_frames_arr = debug_.createArrayType(
+            127 * 64, 64, di_frame,
+            debug_.getOrCreateArray({
+                debug_.getOrCreateSubrange(0, 127) }));
+        auto *di_result = debug_.createStructType(
+            di_file, "pystack_result", di_file, 0,
+            1024 * 8, 64, DINode::FlagZero, nullptr,
+            debug_.getOrCreateArray({
+                debug_.createMemberType(di_file, "stack_len", di_file, 0,
+                                        64, 64, 0, DINode::FlagZero, di_u64),
+                debug_.createMemberType(di_file, "frames", di_file, 0,
+                                        127 * 64, 64, 64,
+                                        DINode::FlagZero, di_frames_arr),
+            }));
+        auto *di_result_ptr = debug_.createPointerType(di_result, 64);
+        auto *di_func_type = debug_.createSubroutineType(
+            debug_.getOrCreateTypeArray({ di_int_ty, di_ctx_ptr, di_result_ptr }));
+        auto *di_subprog = debug_.createFunction(
+            di_file, "bpftrace_pystack_walk_btf", "bpftrace_pystack_walk_btf",
+            di_file, 0, di_func_type, 0, DINode::FlagZero,
+            DISubprogram::SPFlagDefinition);
+        walk_func->setSubprogram(di_subprog);
+      }
+    }
+  }
+
+  bpftrace_.resources.needs_pystack = true;
+
+  // Allocate output buffer in map-backed scratch space
+  auto pystack_type = CreatePyStack();
+  auto *output = b_.CreateCallStackAllocation(pystack_type, "pystack_data",
+                                              loc);
+  b_.CreateMemsetBPF(output, b_.getInt8(0), result_size);
+
+  // Call bpftrace_pystack_walk_btf(ctx, output) — writes results to output
+  b_.CreateCall(walk_func_type, walk_func, { ctx_, output }, "pystack_ret");
+
+  return ScopedExpr(output);
+}
+
 int CodegenLLVM::get_probe_id()
 {
   auto begin = bpftrace_.resources.probe_ids.begin();
@@ -706,6 +802,8 @@ ScopedExpr CodegenLLVM::visit(Builtin &builtin)
     return kstack(type_map_.type(&builtin), builtin.loc);
   } else if (builtin.ident == "ustack") {
     return ustack(type_map_.type(&builtin), builtin.loc);
+  } else if (builtin.ident == "pystack") {
+    return pystack(builtin.loc);
   } else if (builtin.ident == "pid") {
     return ScopedExpr(b_.CreateGetPid(builtin.loc, false));
   } else if (builtin.ident == "tid") {

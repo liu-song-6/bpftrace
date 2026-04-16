@@ -229,6 +229,7 @@ public:
   globalvars::GlobalVars global_vars;
   bool using_skboutput = false;
   bool needs_elapsed_map = false;
+  bool needs_pystack = false;
 
   // Probe metadata
   //

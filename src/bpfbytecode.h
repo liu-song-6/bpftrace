@@ -71,6 +71,7 @@ public:
   bool hasMap(MapType internal_type) const;
   const BpfMap &getMap(const std::string &name) const;
   const BpfMap &getMap(MapType internal_type) const;
+  struct bpf_object *getBpfObject() const { return bpf_object_.get(); }
   const BpfMap &getMap(int map_id) const;
   void set_map_ids(RequiredResources &resources);
 

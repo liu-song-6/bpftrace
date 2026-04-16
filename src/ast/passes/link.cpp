@@ -5,8 +5,11 @@
 #include "ast/passes/link.h"
 #include "ast/passes/resolve_imports.h"
 #include "bpfbytecode.h"
+#include "bpftrace.h"
+#include "log.h"
 #include "scopeguard.h"
 #include "util/temp.h"
+
 
 namespace bpftrace::ast {
 
@@ -18,10 +21,22 @@ void LinkError::log(llvm::raw_ostream &OS) const
 
 Pass CreateExternObjectPass()
 {
-  return Pass::create("extern", [](Imports &imports) {
+  return Pass::create("extern", [](Imports &imports, BPFtrace &bpftrace) {
     BpfExternObjects result;
     for (const auto &[name, obj] : imports.objects) {
       result.objects.emplace_back(obj.path);
+    }
+    // Add the pystack BPF object if needed
+    if (bpftrace.resources.needs_pystack) {
+      if (!bpftrace.pystack_bpf_object_path.empty()) {
+        LOG(V1) << "Adding pystack BPF object: "
+                << bpftrace.pystack_bpf_object_path;
+        result.objects.emplace_back(bpftrace.pystack_bpf_object_path);
+      } else {
+        LOG(WARNING) << "pystack used but no BPF object available. "
+                     << "Set BPFTRACE_PYSTACK_OBJ or build with "
+                     << "-DPYSTACK_BPF_OBJ=<path>";
+      }
     }
     return result;
   });
@@ -75,20 +90,28 @@ Pass CreateLinkPass()
           bpf_linker__free(linker);
         };
 
-        // Link in our own program.
-        int rc = bpf_linker__add_file(linker, object->path().c_str(), nullptr);
-        if (rc != 0) {
-          return make_error<LinkError>(output->path().string(), errno);
-        }
-
-        // Next, we iterate through the list of link targets that we collected
-        // from import statements. These are added to the link target one at a
-        // time.
+        // Add extern objects first so their symbols are available when linking
+        // the main program (needed for external function calls like pystack).
         for (auto &path : ext.objects) {
           int rc = bpf_linker__add_file(linker, path.c_str(), nullptr);
           if (rc != 0) {
+            LOG(V1) << "Failed to add extern object: " << path.string()
+                    << " errno=" << errno;
             return make_error<LinkError>(path.string(), errno);
           }
+        }
+
+        // Link in our own program.
+        // Save a copy for debugging
+        {
+          std::ofstream dbg("/tmp/bpftrace_main.bpf.o", std::ios::binary);
+          dbg.write(reinterpret_cast<const char*>(obj.data.data()), obj.data.size());
+        }
+        int rc = bpf_linker__add_file(linker, object->path().c_str(), nullptr);
+        if (rc != 0) {
+          LOG(V1) << "Failed to add main object to linker: "
+                  << object->path().string() << " errno=" << errno;
+          return make_error<LinkError>(output->path().string(), errno);
         }
 
         // Finalize the linking, and free our underlying library handle.

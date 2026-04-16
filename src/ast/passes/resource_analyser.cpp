@@ -175,6 +175,11 @@ void ResourceAnalyser::visit(Builtin &builtin)
       resources_.max_call_stack_size = std::max(resources_.max_call_stack_size,
                                                 ty.GetSize());
     }
+  } else if (builtin.ident == "pystack") {
+    const auto &ty = type_map_.type(&builtin);
+    resources_.call_stack_buffers++;
+    resources_.max_call_stack_size = std::max(resources_.max_call_stack_size,
+                                              ty.GetSize());
   } else if (builtin.ident == "__builtin_elapsed") {
     resources_.needs_elapsed_map = true;
   }
