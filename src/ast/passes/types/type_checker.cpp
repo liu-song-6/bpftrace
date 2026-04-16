@@ -211,6 +211,7 @@ static bool IsValidVarDeclType(const SizedType &ty)
     case Type::integer:
     case Type::kstack_t:
     case Type::ustack_t:
+    case Type::pystack_t:
     case Type::timestamp:
     case Type::ksym_t:
     case Type::usym_t:

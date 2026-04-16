@@ -875,6 +875,8 @@ void TypeRuleCollector::visit(Builtin &builtin)
   } else if (builtin.ident == "ustack") {
     builtin_type = CreateStack(
         false, StackType{ .mode = bpftrace_.config_->stack_mode });
+  } else if (builtin.ident == "pystack") {
+    builtin_type = CreatePyStack();
   } else if (builtin.ident == "__builtin_comm") {
     constexpr int COMM_SIZE = 16;
     builtin_type = CreateString(COMM_SIZE);

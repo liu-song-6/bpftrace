@@ -99,6 +99,10 @@ Result<output::Primitive> format(BPFtrace &bpftrace,
       return bpftrace.get_stack(
           num_frames, raw_stack, pid, probe_id, true, type.stack_type, 8);
     }
+    case Type::pystack_t: {
+      auto num_frames = value.bitcast<uint64_t>(0);
+      return bpftrace.get_pystack(num_frames, value);
+    }
     case Type::ksym_t: {
       return bpftrace.resolve_ksym(value.bitcast<uint64_t>());
     }

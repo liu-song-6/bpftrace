@@ -41,6 +41,7 @@ enum class Type : uint8_t {
   stats_t,
   kstack_t,
   ustack_t,
+  pystack_t,
   string,
   ksym_t,
   usym_t,
@@ -457,6 +458,10 @@ public:
   {
     return type_ == Type::ustack_t;
   };
+  bool IsPyStackTy() const
+  {
+    return type_ == Type::pystack_t;
+  };
   bool IsStringTy() const
   {
     return type_ == Type::string;
@@ -588,6 +593,7 @@ SizedType CreateTuple(std::shared_ptr<Struct> &&tuple);
 SizedType CreateRecord(std::shared_ptr<Struct> &&record);
 
 SizedType CreateStack(bool kernel, StackType st = StackType());
+SizedType CreatePyStack();
 
 SizedType CreateMin(bool is_signed);
 SizedType CreateMax(bool is_signed);

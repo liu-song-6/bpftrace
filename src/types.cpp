@@ -97,6 +97,8 @@ std::string typestr(const SizedType &type)
     case Type::kstack_t:
     case Type::ustack_t:
       return type.stack_type.name();
+    case Type::pystack_t:
+      return "pystack";
     case Type::max_t:
     case Type::min_t:
     case Type::sum_t:
@@ -285,7 +287,7 @@ bool SizedType::IsByteArray() const
 bool SizedType::IsAggregate() const
 {
   return IsArrayTy() || IsByteArray() || IsTupleTy() || IsCStructTy() ||
-         IsStack() || IsRecordTy();
+         IsStack() || IsPyStackTy() || IsRecordTy();
 }
 
 bool SizedType::IsStack() const
@@ -330,6 +332,7 @@ std::string typestr(Type t)
     case Type::stats_t:    return "stats_t";    break;
     case Type::kstack_t:   return "kstack";   break;
     case Type::ustack_t:   return "ustack";   break;
+    case Type::pystack_t:  return "pystack";  break;
     case Type::string:   return "string";   break;
     case Type::ksym_t:     return "ksym_t";     break;
     case Type::usym_t:     return "usym_t";     break;
@@ -489,6 +492,16 @@ SizedType CreateStack(bool kernel, StackType stack)
                       kernel ? base_size : (base_size + 8));
   st.stack_type = stack;
   st.stack_type.kernel = kernel;
+  return st;
+}
+
+SizedType CreatePyStack()
+{
+  // pystack stores: stack_len (8 bytes) + 127 frames * 8 bytes each
+  // (each frame is symbol_id u32 + inst_idx i32)
+  constexpr size_t max_frames = 127;
+  constexpr size_t frame_size = 8; // sizeof(stack_walker_frame)
+  auto st = SizedType(Type::pystack_t, 8 + max_frames * frame_size);
   return st;
 }
 
